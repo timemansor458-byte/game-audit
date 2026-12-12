@@ -1,0 +1,460 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNumericId(id) {
+      return id is string && id.size() == 6 && id.matches('^[1-9][0-9]{5}$');
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // 3. Entity Validation Blueprints (synchronized with firebase-blueprint.json)
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'numericId', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'numericId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        isValidNumericId(data.numericId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+        (!('email' in data) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 200)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicPlayerCard(data, numericId) {
+      return data.keys().hasAll(['numericId', 'ownerUid', 'name', 'statusText', 'online', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['numericId', 'ownerUid', 'name', 'statusText', 'online', 'createdAt', 'updatedAt']) &&
+        isValidNumericId(data.numericId) &&
+        data.numericId == numericId &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+        data.statusText is string && data.statusText.size() >= 0 && data.statusText.size() <= 60 &&
+        data.online is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudFriend(data, userId, friendNumericId) {
+      return data.keys().hasAll(['ownerUid', 'friendNumericId', 'friendName', 'statusText', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'friendNumericId', 'friendUid', 'friendName', 'statusText', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid == userId &&
+        isValidNumericId(data.friendNumericId) &&
+        data.friendNumericId == friendNumericId &&
+        (!('friendUid' in data) || (data.friendUid is string && data.friendUid.size() <= 128 && data.friendUid.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+        data.friendName is string && data.friendName.size() >= 1 && data.friendName.size() <= 40 &&
+        data.statusText is string && data.statusText.size() >= 0 && data.statusText.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudFriendRequest(data) {
+      return data.keys().hasAll([
+          'fromUid', 'fromNumericId', 'fromName',
+          'toUid', 'toNumericId', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fromUid', 'fromNumericId', 'fromName',
+          'toUid', 'toNumericId', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.fromUid) &&
+        isValidNumericId(data.fromNumericId) &&
+        data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 40 &&
+        isValidId(data.toUid) &&
+        isValidNumericId(data.toNumericId) &&
+        data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 40 &&
+        data.fromUid != data.toUid &&
+        data.fromNumericId != data.toNumericId &&
+        data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIceList(list) {
+      return list is list &&
+        list.size() <= 15 &&
+        (
+          list.size() == 0 ||
+          (
+            list[0] is string && list[0].size() >= 1 && list[0].size() <= 600 &&
+            list[list.size() - 1] is string && list[list.size() - 1].size() >= 1 && list[list.size() - 1].size() <= 600
+          )
+        );
+    }
+
+    function isValidCloudLobbyInvite(data) {
+      return data.keys().hasAll([
+          'fromUid', 'fromNumericId', 'fromName',
+          'toUid', 'toNumericId', 'toName',
+          'roomName', 'mapTheme', 'arenaLayout', 'durationSec', 'matchSize', 'botFill',
+          'offerSdp', 'answerSdp', 'hostIce', 'guestIce',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fromUid', 'fromNumericId', 'fromName',
+          'toUid', 'toNumericId', 'toName',
+          'roomName', 'mapTheme', 'arenaLayout', 'durationSec', 'matchSize', 'botFill',
+          'offerSdp', 'answerSdp', 'hostIce', 'guestIce',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.fromUid) &&
+        isValidNumericId(data.fromNumericId) &&
+        data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 40 &&
+        isValidId(data.toUid) &&
+        isValidNumericId(data.toNumericId) &&
+        data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 40 &&
+        data.fromUid != data.toUid &&
+        data.fromNumericId != data.toNumericId &&
+        data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 40 &&
+        data.mapTheme in ['orbital', 'cyber', 'sunset'] &&
+        data.arenaLayout in ['classic', 'long', 'compact', 'wide', 'grand', 'oasis', 'skydeck'] &&
+        data.durationSec in [180, 300] &&
+        data.matchSize in ['1v1', '2v2', '3v3', '4v4'] &&
+        data.botFill is bool &&
+        data.offerSdp is string && data.offerSdp.size() >= 20 && data.offerSdp.size() <= 24000 &&
+        data.answerSdp is string && data.answerSdp.size() <= 24000 &&
+        isValidIceList(data.hostIce) &&
+        isValidIceList(data.guestIce) &&
+        data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isUnchangedLobbyInviteCore() {
+      return incoming().fromUid == existing().fromUid &&
+        incoming().fromNumericId == existing().fromNumericId &&
+        incoming().fromName == existing().fromName &&
+        incoming().toUid == existing().toUid &&
+        incoming().toNumericId == existing().toNumericId &&
+        incoming().toName == existing().toName &&
+        incoming().roomName == existing().roomName &&
+        incoming().mapTheme == existing().mapTheme &&
+        incoming().arenaLayout == existing().arenaLayout &&
+        incoming().durationSec == existing().durationSec &&
+        incoming().matchSize == existing().matchSize &&
+        incoming().botFill == existing().botFill &&
+        incoming().offerSdp == existing().offerSdp &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+    }
+
+    function isValidProgressionSave(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'payloadJson', 'coins', 'level', 'mmr', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'payloadJson', 'coins', 'level', 'mmr', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid == userId &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 32000 &&
+        data.coins is number && data.coins >= 0 && data.coins <= 100000000 &&
+        data.level is number && data.level >= 1 && data.level <= 5000 &&
+        data.mmr is number && data.mmr >= 0 && data.mmr <= 5000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, numericId) {
+      return data.keys().hasAll(['numericId', 'ownerUid', 'name', 'mmr', 'wins', 'losses', 'level', 'updatedAt']) &&
+        data.keys().hasOnly(['numericId', 'ownerUid', 'name', 'mmr', 'wins', 'losses', 'level', 'updatedAt']) &&
+        isValidNumericId(data.numericId) &&
+        data.numericId == numericId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+        data.mmr is number && data.mmr >= 0 && data.mmr <= 5000 &&
+        data.wins is number && data.wins >= 0 && data.wins <= 100000 &&
+        data.losses is number && data.losses >= 0 && data.losses <= 100000 &&
+        data.level is number && data.level >= 1 && data.level <= 5000 &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Users Private Account + Friends Subcollection
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().numericId == existing().numericId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Permanent Cloud Friends List (Master Gate requires parent /users/{userId} to exist)
+      match /friends/{friendNumericId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidNumericId(friendNumericId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          existing().ownerUid == request.auth.uid &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidNumericId(friendNumericId) &&
+          isValidCloudFriend(incoming(), userId, friendNumericId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidNumericId(friendNumericId) &&
+          isValidCloudFriend(incoming(), userId, friendNumericId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().friendNumericId == existing().friendNumericId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['friendName', 'statusText', 'friendUid', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidNumericId(friendNumericId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // Owner-only Cloud Progression & Cosmetics Save
+      match /saves/{saveId} {
+        allow get: if isOwner(userId) &&
+          saveId == 'main' &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+          saveId == 'main' &&
+          isValidProgressionSave(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId) &&
+          saveId == 'main' &&
+          isValidProgressionSave(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isOwner(userId) &&
+          saveId == 'main' &&
+          exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+
+    // 5. Public 6-Digit Player Lookup Card (Non-PII, exact ID lookup only — no list scraping)
+    match /publicProfiles/{numericId} {
+      allow get: if isVerified() && isValidNumericId(numericId);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidNumericId(numericId) &&
+        isValidPublicPlayerCard(incoming(), numericId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerified() &&
+        isValidNumericId(numericId) &&
+        isValidPublicPlayerCard(incoming(), numericId) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().numericId == existing().numericId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'statusText', 'online', 'updatedAt']);
+
+      allow delete: if isVerified() &&
+        isValidNumericId(numericId) &&
+        resource != null &&
+        existing().ownerUid == request.auth.uid;
+    }
+
+    // 6. Cross-Device Cloud Friend Requests
+    match /friendRequests/{requestId} {
+      allow get: if isVerified() &&
+        isValidId(requestId) &&
+        (
+          (resource == null && requestId.matches('^' + request.auth.uid + '_[1-9][0-9]{5}$')) ||
+          (resource != null && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid))
+        );
+
+      allow list: if isVerified() &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow create: if isVerified() &&
+        isValidId(requestId) &&
+        isValidCloudFriendRequest(incoming()) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        exists(/databases/$(database)/documents/publicProfiles/$(incoming().toNumericId)) &&
+        get(/databases/$(database)/documents/publicProfiles/$(incoming().toNumericId)).data.ownerUid == incoming().toUid;
+
+      allow update: if isVerified() &&
+        isValidId(requestId) &&
+        isValidCloudFriendRequest(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().fromNumericId == existing().fromNumericId &&
+        incoming().fromName == existing().fromName &&
+        incoming().toUid == existing().toUid &&
+        incoming().toNumericId == existing().toNumericId &&
+        incoming().toName == existing().toName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (existing().toUid == request.auth.uid && incoming().status in ['accepted', 'declined']) ||
+          (existing().fromUid == request.auth.uid && incoming().status == 'cancelled')
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(requestId) &&
+        resource != null &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // 7. Cross-Device WebRTC Lobby Invitations & Signaling
+    match /lobbyInvites/{inviteId} {
+      allow get: if isVerified() &&
+        isValidId(inviteId) &&
+        resource != null &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow list: if isVerified() &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      allow create: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidCloudLobbyInvite(incoming()) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().answerSdp == '' &&
+        incoming().hostIce.size() == 0 &&
+        incoming().guestIce.size() == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        exists(/databases/$(database)/documents/publicProfiles/$(incoming().toNumericId)) &&
+        get(/databases/$(database)/documents/publicProfiles/$(incoming().toNumericId)).data.ownerUid == incoming().toUid;
+
+      allow update: if isVerified() &&
+        isValidId(inviteId) &&
+        isValidCloudLobbyInvite(incoming()) &&
+        isUnchangedLobbyInviteCore() &&
+        existing().status in ['pending', 'accepted'] &&
+        (
+          // Action 1: Guest accepts pending invite with WebRTC answer SDP
+          (
+            existing().status == 'pending' &&
+            existing().toUid == request.auth.uid &&
+            incoming().status == 'accepted' &&
+            incoming().answerSdp.size() >= 20 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answerSdp', 'updatedAt'])
+          ) ||
+          // Action 2: Guest declines pending invite (terminal state)
+          (
+            existing().status == 'pending' &&
+            existing().toUid == request.auth.uid &&
+            incoming().status == 'declined' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          // Action 3: Host cancels invite (terminal state)
+          (
+            existing().fromUid == request.auth.uid &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          // Action 4: Host appends trickle ICE candidates
+          (
+            existing().fromUid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['hostIce', 'updatedAt'])
+          ) ||
+          // Action 5: Guest appends trickle ICE candidates after accepting
+          (
+            existing().status == 'accepted' &&
+            existing().toUid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['guestIce', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(inviteId) &&
+        resource != null &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // 8. Public Seasonal Ranked Leaderboard (Non-PII, capped query size)
+    match /leaderboard/{numericId} {
+      allow get: if isValidNumericId(numericId);
+      allow list: if isVerified() && request.query.limit != null && request.query.limit <= 30;
+
+      allow create: if isVerified() &&
+        isValidNumericId(numericId) &&
+        isValidLeaderboardEntry(incoming(), numericId) &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerified() &&
+        isValidNumericId(numericId) &&
+        isValidLeaderboardEntry(incoming(), numericId) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().numericId == existing().numericId &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isVerified() &&
+        isValidNumericId(numericId) &&
+        resource != null &&
+        existing().ownerUid == request.auth.uid;
+    }
+  }
+}
